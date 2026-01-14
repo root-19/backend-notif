@@ -11,9 +11,9 @@ return [
     |
     */
 
-    'project_id' => env('FIREBASE_PROJECT_ID', 'roomproject-e178b'),
-    'api_key' => env('FIREBASE_API_KEY', 'AIzaSyCHJZhzF-ThAdu4ujFiYWwSWveawWAXK48'),
-    'storage_bucket' => env('FIREBASE_STORAGE_BUCKET', 'roomproject-e178b.firebasestorage.app'),
+    'project_id' => env('FIREBASE_PROJECT_ID'),
+    'api_key' => env('FIREBASE_API_KEY'),
+    'storage_bucket' => env('FIREBASE_STORAGE_BUCKET'),
     
     /*
     |--------------------------------------------------------------------------
@@ -38,7 +38,7 @@ return [
     |
     */
 
-    'credentials' => env('FIREBASE_CREDENTIALS', base_path('firebase-service-account.json')),
+    'credentials' => base_path(env('FIREBASE_CREDENTIALS', 'firebase-service-account.json')),
 
     /*
     |--------------------------------------------------------------------------
