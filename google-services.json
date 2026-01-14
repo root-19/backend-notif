@@ -1,0 +1,30 @@
+{
+    "project_info": {
+      "project_number": "457522023742",
+      "project_id": "roomproject-e178b",
+      "storage_bucket": "roomproject-e178b.firebasestorage.app"
+    },
+    "client": [
+      {
+        "client_info": {
+          "mobilesdk_app_id": "1:457522023742:android:359e0f5e8591723860306f",
+          "android_client_info": {
+            "package_name": "linkod2.com"
+          }
+        },
+        "oauth_client": [],
+        "api_key": [
+          {
+            "current_key": "AIzaSyCHJZhzF-ThAdu4ujFiYWwSWveawWAXK48"
+          }
+        ],
+        "services": {
+          "appinvite_service": {
+            "other_platform_oauth_client": []
+          }
+        }
+      }
+    ],
+    "configuration_version": "1"
+  }
+
