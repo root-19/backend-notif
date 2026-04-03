@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Kreait\Firebase\Factory;
@@ -16,181 +17,62 @@ class FirebaseService
 
     public function __construct()
     {
-        Log::info('FirebaseService: Starting initialization', [
-            'timestamp' => now()->toIso8601String(),
-        ]);
-
-        // Try to load configuration from google-services.json first
+        // Load config from google-services.json first, fall back to config file
         $googleServicesConfig = $this->loadGoogleServicesConfig();
-        
+
         if ($googleServicesConfig) {
             $this->projectId = $googleServicesConfig['project_id'];
-            $this->apiKey = $googleServicesConfig['api_key'];
-            Log::info('FirebaseService: Loaded configuration from google-services.json', [
-                'project_id' => $this->projectId,
-                'has_api_key' => !empty($this->apiKey),
-                'api_key_length' => strlen($this->apiKey ?? ''),
-                'storage_bucket' => $googleServicesConfig['storage_bucket'] ?? null,
-            ]);
+            $this->apiKey    = $googleServicesConfig['api_key'];
         } else {
-            // Fallback to config file
             $this->projectId = config('firebase.project_id');
-            $this->apiKey = config('firebase.api_key');
-            Log::info('FirebaseService: Using configuration from config file', [
-                'project_id' => $this->projectId,
-                'has_api_key' => !empty($this->apiKey),
-            ]);
+            $this->apiKey    = config('firebase.api_key');
         }
 
-        // Validate configuration
         if (empty($this->projectId)) {
-            Log::error('FirebaseService: Project ID is missing', [
-                'check' => 'Verify FIREBASE_PROJECT_ID in config or google-services.json',
-            ]);
+            Log::error('FirebaseService: Project ID is missing');
         }
-
         if (empty($this->apiKey)) {
-            Log::error('FirebaseService: API Key is missing', [
-                'check' => 'Verify FIREBASE_API_KEY in config or google-services.json',
-            ]);
+            Log::error('FirebaseService: API Key is missing');
         }
         
         try {
             $credentialsPath = config('firebase.credentials');
-            $credentialsExists = file_exists($credentialsPath);
-            
-            Log::info('FirebaseService: Checking Firestore credentials', [
-                'credentials_path' => $credentialsPath,
-                'credentials_exists' => $credentialsExists,
-                'absolute_path' => $credentialsExists ? realpath($credentialsPath) : 'N/A',
-            ]);
-            
-            if ($credentialsExists) {
-                // Validate JSON file
-                $credentialsContent = file_get_contents($credentialsPath);
-                $credentialsJson = json_decode($credentialsContent, true);
-                
-                if (json_last_error() !== JSON_ERROR_NONE) {
-                    Log::error('FirebaseService: Invalid JSON in credentials file', [
-                        'path' => $credentialsPath,
-                        'json_error' => json_last_error_msg(),
-                    ]);
-                    $this->auth = null;
-                    $this->firestore = null;
-                    return;
-                }
 
-                // Check required fields
-                $requiredFields = ['type', 'project_id', 'private_key', 'client_email'];
-                $missingFields = [];
-                foreach ($requiredFields as $field) {
-                    if (!isset($credentialsJson[$field])) {
-                        $missingFields[] = $field;
-                    }
-                }
-
-                if (!empty($missingFields)) {
-                    Log::error('FirebaseService: Missing required fields in credentials file', [
-                        'path' => $credentialsPath,
-                        'missing_fields' => $missingFields,
-                        'required_fields' => $requiredFields,
-                    ]);
-                    $this->auth = null;
-                    $this->firestore = null;
-                    return;
-                }
-
-                // Verify project_id matches
-                if (isset($credentialsJson['project_id']) && $credentialsJson['project_id'] !== $this->projectId) {
-                    Log::warning('FirebaseService: Project ID mismatch', [
-                        'config_project_id' => $this->projectId,
-                        'credentials_project_id' => $credentialsJson['project_id'],
-                    ]);
-                }
-
-                Log::info('FirebaseService: Credentials file validated, initializing Admin SDK', [
-                    'credentials_project_id' => $credentialsJson['project_id'] ?? 'N/A',
-                    'client_email' => $credentialsJson['client_email'] ?? 'N/A',
-                ]);
-
-                try {
-                    $factory = (new Factory)->withServiceAccount($credentialsPath);
-                    
-                    // Try to initialize Auth first (doesn't require gRPC)
-                    try {
-                        $this->auth = $factory->createAuth();
-                        Log::info('FirebaseService: Auth initialized successfully', [
-                            'auth_initialized' => $this->auth !== null,
-                        ]);
-                    } catch (\Exception $authException) {
-                        Log::error('FirebaseService: Failed to initialize Auth', [
-                            'error' => $authException->getMessage(),
-                            'error_class' => get_class($authException),
-                        ]);
-                        $this->auth = null;
-                    }
-                    
-                    // Try to initialize Firestore (requires gRPC extension)
-                    try {
-                        $this->firestore = $factory->createFirestore();
-                        Log::info('FirebaseService: Firestore initialized successfully', [
-                            'firestore_initialized' => $this->firestore !== null,
-                        ]);
-                    } catch (\Exception $firestoreException) {
-                        Log::warning('FirebaseService: Failed to initialize Firestore', [
-                            'error' => $firestoreException->getMessage(),
-                            'error_class' => get_class($firestoreException),
-                            'note' => 'Firestore requires gRPC extension. Auth can still work without it.',
-                        ]);
-                        $this->firestore = null;
-                    }
-                    
-                    Log::info('FirebaseService: Admin SDK initialization complete', [
-                        'auth_initialized' => $this->auth !== null,
-                        'firestore_initialized' => $this->firestore !== null,
-                        'project_id' => $this->projectId,
-                        'status' => ($this->auth !== null || $this->firestore !== null) ? 'PARTIALLY_READY' : 'FAILED',
-                    ]);
-                } catch (\Exception $e) {
-                    Log::error('FirebaseService: Failed to initialize Admin SDK', [
-                        'error' => $e->getMessage(),
-                        'error_class' => get_class($e),
-                        'trace' => $e->getTraceAsString(),
-                    ]);
-                    $this->auth = null;
-                    $this->firestore = null;
-                }
-            } else {
-                Log::warning('FirebaseService: Credentials file not found - Firestore will not be available', [
-                    'path' => $credentialsPath,
-                    'fallback' => 'Using REST API for Authentication only',
-                    'firestore_status' => 'DISABLED',
-                    'auth_status' => 'REST_API_ONLY',
-                ]);
-                // Fallback: Use REST API with API key
+            if (!file_exists($credentialsPath)) {
+                Log::warning('FirebaseService: Credentials file not found, using REST API only');
                 $this->auth = null;
+                $this->firestore = null;
+                return;
+            }
+
+            $credentialsJson = json_decode(file_get_contents($credentialsPath), true);
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                Log::error('FirebaseService: Invalid JSON in credentials file');
+                $this->auth = null;
+                $this->firestore = null;
+                return;
+            }
+
+            $factory = (new Factory)->withServiceAccount($credentialsPath);
+
+            try {
+                $this->auth = $factory->createAuth();
+            } catch (\Exception $e) {
+                Log::error('FirebaseService: Failed to initialize Auth', ['error' => $e->getMessage()]);
+                $this->auth = null;
+            }
+
+            try {
+                $this->firestore = $factory->createFirestore();
+            } catch (\Exception $e) {
+                Log::warning('FirebaseService: Firestore unavailable (gRPC required)', ['error' => $e->getMessage()]);
                 $this->firestore = null;
             }
         } catch (Exception $e) {
-            Log::error('FirebaseService: Exception during initialization', [
-                'error' => $e->getMessage(),
-                'error_class' => get_class($e),
-                'trace' => $e->getTraceAsString(),
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-            ]);
+            Log::error('FirebaseService: Initialization failed', ['error' => $e->getMessage()]);
             $this->auth = null;
             $this->firestore = null;
         }
-
-        // Final status log
-        Log::info('FirebaseService: Initialization complete', [
-            'project_id' => $this->projectId,
-            'has_api_key' => !empty($this->apiKey),
-            'auth_available' => $this->auth !== null,
-            'firestore_available' => $this->firestore !== null,
-            'status' => $this->firestore !== null ? 'FULLY_CONFIGURED' : 'PARTIALLY_CONFIGURED',
-        ]);
     }
 
     /**
@@ -267,65 +149,55 @@ class FirebaseService
      */
     public function getAccessToken(): ?string
     {
-        try {
-            $credentialsPath = config('firebase.credentials');
-            if (!file_exists($credentialsPath)) {
+        // Cache the token for 55 minutes (tokens expire after 60 min).
+        // Previously this made a full OAuth round-trip on every Firestore REST call.
+        return Cache::remember('firebase_access_token', now()->addMinutes(55), function () {
+            try {
+                $credentialsPath = config('firebase.credentials');
+                if (!file_exists($credentialsPath)) {
+                    return null;
+                }
+
+                $credentials = json_decode(file_get_contents($credentialsPath), true);
+                if (!$credentials || !isset($credentials['private_key'], $credentials['client_email'])) {
+                    return null;
+                }
+
+                $now     = time();
+                $header  = rtrim(strtr(base64_encode(json_encode(['alg' => 'RS256', 'typ' => 'JWT'])), '+/', '-_'), '=');
+                $payload = rtrim(strtr(base64_encode(json_encode([
+                    'iss'   => $credentials['client_email'],
+                    'scope' => 'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/datastore',
+                    'aud'   => 'https://oauth2.googleapis.com/token',
+                    'exp'   => $now + 3600,
+                    'iat'   => $now,
+                ])), '+/', '-_'), '=');
+
+                $privateKey = openssl_pkey_get_private($credentials['private_key']);
+                if (!$privateKey) {
+                    Log::error('FirebaseService: Failed to load private key');
+                    return null;
+                }
+
+                openssl_sign("$header.$payload", $signature, $privateKey, OPENSSL_ALGO_SHA256);
+                $jwtToken = "$header.$payload." . rtrim(strtr(base64_encode($signature), '+/', '-_'), '=');
+
+                $response = Http::timeout(8)->asForm()->post('https://oauth2.googleapis.com/token', [
+                    'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                    'assertion'  => $jwtToken,
+                ]);
+
+                if ($response->successful()) {
+                    return $response->json()['access_token'] ?? null;
+                }
+
+                Log::error('FirebaseService: Failed to get access token', ['status' => $response->status()]);
+                return null;
+            } catch (\Exception $e) {
+                Log::error('FirebaseService: Exception getting access token', ['error' => $e->getMessage()]);
                 return null;
             }
-
-            $credentials = json_decode(file_get_contents($credentialsPath), true);
-            if (!$credentials || !isset($credentials['private_key']) || !isset($credentials['client_email'])) {
-                return null;
-            }
-
-            // Use JWT to create access token
-            $now = time();
-            $jwt = [
-                'iss' => $credentials['client_email'],
-                'scope' => 'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/datastore',
-                'aud' => 'https://oauth2.googleapis.com/token',
-                'exp' => $now + 3600,
-                'iat' => $now,
-            ];
-
-            // Create JWT signature
-            $header = base64_encode(json_encode(['alg' => 'RS256', 'typ' => 'JWT']));
-            $payload = base64_encode(json_encode($jwt));
-            
-            // Sign with private key
-            $privateKey = openssl_pkey_get_private($credentials['private_key']);
-            if (!$privateKey) {
-                Log::error('FirebaseService: Failed to load private key');
-                return null;
-            }
-
-            openssl_sign("$header.$payload", $signature, $privateKey, OPENSSL_ALGO_SHA256);
-            openssl_free_key($privateKey);
-            
-            $jwtToken = "$header.$payload." . base64_encode($signature);
-
-            // Exchange JWT for access token
-            $response = Http::timeout(30)->asForm()->post('https://oauth2.googleapis.com/token', [
-                'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-                'assertion' => $jwtToken,
-            ]);
-
-            if ($response->successful()) {
-                $data = $response->json();
-                return $data['access_token'] ?? null;
-            }
-
-            Log::error('FirebaseService: Failed to get access token', [
-                'status' => $response->status(),
-                'body' => $response->body(),
-            ]);
-            return null;
-        } catch (\Exception $e) {
-            Log::error('FirebaseService: Exception getting access token', [
-                'error' => $e->getMessage(),
-            ]);
-            return null;
-        }
+        });
     }
 
     /**
@@ -398,7 +270,7 @@ class FirebaseService
     protected function verifyIdTokenViaRestApi(string $idToken): ?array
     {
         try {
-            $response = Http::timeout(30)->get('https://www.googleapis.com/identitytoolkit/v3/relyingparty/getAccountInfo', [
+            $response = Http::timeout(8)->get('https://www.googleapis.com/identitytoolkit/v3/relyingparty/getAccountInfo', [
                 'key' => $this->apiKey,
                 'idToken' => $idToken,
             ]);
@@ -546,7 +418,7 @@ class FirebaseService
                 'api_key_length' => strlen($this->apiKey),
             ]);
 
-            $response = Http::timeout(30)->post($url, $payload);
+            $response = Http::timeout(8)->post($url, $payload);
 
             Log::info('Firebase REST API: Response received', [
                 'status' => $response->status(),
@@ -643,7 +515,7 @@ class FirebaseService
                 'url' => str_replace($this->apiKey, substr($this->apiKey, 0, 10) . '...', $url),
             ]);
 
-            $response = Http::timeout(30)->post($url, [
+            $response = Http::timeout(8)->post($url, [
                 'email' => $email,
                 'password' => $password,
                 'returnSecureToken' => true,
